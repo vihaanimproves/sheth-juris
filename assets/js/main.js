@@ -15,6 +15,8 @@
     return memory[key] || null;
   }
 
+  var reduceMotion = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+
   /* ---------- Bar Council disclaimer gate ---------- */
   var KEY = 'sj_disclaimer_accepted_v1';
   var dz = document.getElementById('disclaimer');
@@ -37,9 +39,14 @@
     });
     if (agree) agree.addEventListener('click', function () {
       store(KEY, 'yes');
-      dz.classList.remove('show');
-      dz.setAttribute('hidden', '');
+      /* Release the page at once; the short fade-out plays over it. */
+      dz.classList.add('closing');
+      dz.inert = true;
       document.body.classList.remove('dz-lock');
+      setTimeout(function () {
+        dz.classList.remove('show', 'closing');
+        dz.setAttribute('hidden', '');
+      }, reduceMotion ? 0 : 150);
       if (lastFocus && lastFocus.focus) lastFocus.focus();
     });
     if (exit) exit.addEventListener('click', function () {
@@ -88,22 +95,96 @@
     update();
   });
 
+  /* ---------- Moving between pages ----------
+     Links are fetched as soon as the visitor points at them, so the next page
+     is ready when the fade ends. Browsers without cross-page view transitions
+     get a short fade-out here. */
+  var pageLink = function (e) {
+    var a = e.target.closest && e.target.closest('a[href]');
+    if (!a || (a.target && a.target !== '_self') || a.hasAttribute('download')) return null;
+    if (a.protocol !== location.protocol || a.host !== location.host) return null;
+    if (a.pathname === location.pathname && a.search === location.search) return null;
+    return a;
+  };
+  if (/^http/.test(location.protocol)) {
+    var fetched = {};
+    var prefetch = function (e) {
+      var a = pageLink(e), url = a && a.href.split('#')[0];
+      if (!url || fetched[url]) return;
+      fetched[url] = true;
+      var l = document.createElement('link'); l.rel = 'prefetch'; l.href = url;
+      document.head.appendChild(l);
+    };
+    document.addEventListener('pointerover', prefetch, { passive: true });
+    document.addEventListener('focusin', prefetch);
+  }
+  if (!reduceMotion && !('onpagereveal' in window)) {
+    document.addEventListener('click', function (e) {
+      if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      var a = pageLink(e);
+      if (!a) return;
+      e.preventDefault();
+      document.body.classList.add('leaving');
+      setTimeout(function () { location.href = a.href; }, 180);
+    });
+    /* Back button: the browser may restore this page as it was left */
+    window.addEventListener('pageshow', function () { document.body.classList.remove('leaving'); });
+  }
+
+  /* ---------- Reveal on scroll ----------
+     Only content below the first screen is hidden, and only when it can be
+     revealed again. Styles are in the Motion section of style.css. */
+  var fadeIn = function (el, delay) {
+    if (reduceMotion) { el.classList.remove('rv'); return; }
+    el.classList.remove('rv', 'rv-in');
+    void el.offsetWidth; /* restart if already playing */
+    el.style.setProperty('--rv-delay', delay + 'ms');
+    el.classList.add('rv-in');
+    var done = function (e) {
+      if (e.target !== el) return;
+      el.classList.remove('rv-in'); el.style.removeProperty('--rv-delay');
+      el.removeEventListener('animationend', done);
+    };
+    el.addEventListener('animationend', done);
+  };
+  if (!reduceMotion && 'IntersectionObserver' in window) {
+    var io = new IntersectionObserver(function (entries) {
+      var n = 0;
+      entries.forEach(function (en) {
+        if (!en.isIntersecting) return;
+        io.unobserve(en.target);
+        if (en.target.classList.contains('rv')) fadeIn(en.target, Math.min(n++, 5) * 60);
+      });
+    }, { rootMargin: '0px 0px -6% 0px' });
+    document.querySelectorAll('main .section-head, main .split > *, main .overview > *, main .lower > *, main .area-card, main .pillar, main .services li, main .person-card, main .article-card, main .faq, main .cta-band').forEach(function (el) {
+      if (el.parentElement.closest('.rv') || el.getBoundingClientRect().top < window.innerHeight) return;
+      el.classList.add('rv');
+      io.observe(el);
+    });
+    /* Keyboard focus never lands on something invisible */
+    document.addEventListener('focusin', function (e) {
+      var hid = e.target.closest && e.target.closest('.rv');
+      if (hid) { io.unobserve(hid); hid.classList.remove('rv'); }
+    });
+  }
+
   /* ---------- Resources filter ---------- */
   var chips = document.querySelectorAll('[data-filter]');
   if (chips.length) {
     var cards = document.querySelectorAll('[data-category]');
     var empty = document.getElementById('no-articles');
-    var apply = function (cat) {
+    var apply = function (cat, animate) {
       var shown = 0;
       chips.forEach(function (c) { c.setAttribute('aria-pressed', c.getAttribute('data-filter') === cat ? 'true' : 'false'); });
       cards.forEach(function (card) {
         var ok = cat === 'all' || card.getAttribute('data-category') === cat;
         card.hidden = !ok; if (ok) shown++;
+        if (animate && ok) fadeIn(card, 0);
       });
       if (empty) empty.hidden = shown !== 0;
       store('sj_resources_filter', cat);
     };
-    chips.forEach(function (c) { c.addEventListener('click', function () { apply(c.getAttribute('data-filter')); }); });
+    chips.forEach(function (c) { c.addEventListener('click', function () { apply(c.getAttribute('data-filter'), true); }); });
     var saved = read('sj_resources_filter');
     var valid = saved && Array.prototype.some.call(chips, function (c) { return c.getAttribute('data-filter') === saved; });
     apply(valid ? saved : 'all');
